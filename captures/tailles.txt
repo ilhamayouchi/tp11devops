@@ -1,0 +1,2 @@
+spring-boot-demo:2.0 304MB
+spring-boot-demo:1.0 559MB
