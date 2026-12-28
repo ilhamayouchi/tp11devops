@@ -1,0 +1,54 @@
+name: Spring Boot Docker
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths-ignore: ['README.md', 'captures/**']
+permissions:
+  contents: read
+jobs:
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+      - name: Compiler et tester le JAR
+        run: |
+          mkdir captures
+          mvn -B -ntp clean package
+          java -jar target/demo-0.0.1-SNAPSHOT.jar > captures/jar.log 2>&1 &
+          pid=$!
+          curl -fsS --retry 30 --retry-all-errors --retry-delay 2 localhost:8080/hello | grep -Fx 'Bonjour depuis Spring Boot!'
+          kill "$pid"
+          wait "$pid" || true
+      - name: Construire et comparer les images
+        run: |
+          docker build -f Dockerfile.simple -t spring-boot-demo:1.0 .
+          docker build -t spring-boot-demo:2.0 .
+          docker images --format '{{.Repository}}:{{.Tag}} {{.Size}}' spring-boot-demo | tee captures/tailles.txt
+          docker image inspect -f '{{.Size}}' spring-boot-demo:1.0 spring-boot-demo:2.0 | tee captures/octets.txt
+      - name: Tester les deux configurations et capturer les réponses
+        run: |
+          for v in 1.0 2.0; do
+            for message in Bonjour Salut; do
+              opts=()
+              if [[ $message == Salut ]]; then opts=(-e GREETING=Salut); fi
+              docker run -d --name spring-demo -p 127.0.0.1:8080:8080 "${opts[@]}" spring-boot-demo:$v
+              curl -fsS --retry 30 --retry-all-errors --retry-delay 1 localhost:8080/hello | grep -Fx 'Bonjour depuis Spring Boot!'
+              curl -fsS localhost:8080/greet | grep -Fx "$message depuis Spring Boot!"
+              docker ps -f name=spring-demo
+              docker logs spring-demo > "captures/$v-$message.log" 2>&1
+              if [[ $v == 2.0 && $message == Salut ]]; then
+                for path in hello greet; do
+                  google-chrome --headless --no-sandbox --window-size=800,180 --screenshot="captures/$path.png" "http://localhost:8080/$path"
+                done
+              fi
+              docker stop spring-demo
+              docker rm spring-demo
+            done
+          done
